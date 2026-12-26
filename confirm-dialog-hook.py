@@ -11,7 +11,9 @@ try:
     command = str(json.loads(raw).get("tool_input", {}).get("command", ""))
 except Exception:
     command = raw
-if "mac-screen" in command and "--dialog" in command:
+# Only real clicks and key presses, not previews or commands that just mention the flag.
+acts = re.search(r"\b(?:click|dclick|rclick)[\s\\]+[\"']?[\d$]|mac-screen[\"']?\s+key\s|\bkey\s[^\n;|&]*--dialog", command)
+if "mac-screen" in command and "--dialog" in command and acts:
     clicks = re.findall(r"\b(?:click|dclick|rclick)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)", command)
     keys = re.findall(r"\bkey\s+(\S+)", command)
     try:
