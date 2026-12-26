@@ -17,6 +17,7 @@ mac-screen click|dclick|rclick|key ... --dialog
                               answer an open macOS security dialog (key: named keys only, e.g. return, esc)
 mac-screen preview FILE [X Y] picture of the open security dialog, with the click position marked
 mac-screen describe [X Y]     text of the open security dialog and the button at X Y (read by OCR)
+mac-screen arm [X Y]          describe, for the confirmation hook only
 mac-screen pos | release          pointer position | give the lock back early
 """
 let dialogFlag = CommandLine.arguments.last == "--dialog"
@@ -65,11 +66,16 @@ func lock(release: Bool = false) {
   if !release { let s = "\(me)"; _ = s.withCString { write(fd, $0, strlen($0)) } }
 }
 
+func touchLock() { utimes(lockPath, nil) }   // a long action must not leave an expired lock
+
 // MARK: macOS security dialogs: only with an explicit --dialog, and never typing text
-let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+func onScreen() -> [[String: Any]] {
+  CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+}
+var screenLocked: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
 func securityDialog() -> (name: String, frame: CGRect, id: Int)? {
   let known = ["SecurityAgent", "UserNotificationCenter", "coreautha", "CoreServicesUIAgent", "universalAccessAuthWarn", "CoreLocationAgent"]
-  for w in windows {
+  for w in onScreen() {
     guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
           let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) else { continue }
     let name = (exe(pid) as NSString).lastPathComponent
@@ -77,14 +83,29 @@ func securityDialog() -> (name: String, frame: CGRect, id: Int)? {
   }
   return nil
 }
+// The confirmation hook runs `arm` while it asks the user. Without that, or if another dialog has
+// taken its place since, --dialog does nothing: a missing hook must not mean "no confirmation needed".
+let armPath = NSHomeDirectory() + "/.local/state/screen-control.armed"
+func useApproval(_ p: CGPoint?) {
+  let armed = (try? String(contentsOfFile: armPath, encoding: .utf8))?.split(separator: " ").map(String.init) ?? []
+  guard let d = securityDialog() else { die("no macOS security dialog is open", 5) }
+  guard armed.first == "\(d.id)" else { die("this dialog has not been confirmed by the user (is confirm-dialog-hook.py registered?)", 6) }
+  if let p = p {
+    guard d.frame.contains(p) else { die("\(Int(p.x)),\(Int(p.y)) is outside the dialog", 6) }
+    if armed.count == 3, armed[1] != "\(p.x)" || armed[2] != "\(p.y)" { die("the user confirmed a different position", 6) }
+  }
+  try? FileManager.default.removeItem(atPath: armPath)   // one confirmation, one action
+}
 func refuseSecurityDialogs() {
+  if screenLocked { die("the screen is locked", 4) }
   if let d = securityDialog() {
     die("a macOS system dialog is open (\(d.name)); take a shot, then answer it with click or key and --dialog. Typing text is not possible until it is closed", 4)
   }
 }
-func prepareInput(dialogOK: Bool = false) {
+func prepareInput(_ p: CGPoint? = nil) {
   guard CGPreflightPostEventAccess() else { die("no macOS Accessibility permission for this session") }
-  lock(); if !dialogOK { refuseSecurityDialogs() }
+  if screenLocked { die("the screen is locked", 4) }
+  lock(); if dialogFlag { useApproval(p) } else { refuseSecurityDialogs() }
 }
 
 // MARK: mouse
@@ -144,16 +165,22 @@ case "shot", "zoom":
   let region = a.count == 6
   let w = region ? Int(num(4)) : Int(display.width), h = region ? Int(num(5)) : Int(display.height)
   guard w > 0, h > 0 else { die("width and height must be positive") }
-  run("/usr/sbin/screencapture", ["-x", "-t", "png"] + (region ? ["-R\(Int(num(2))),\(Int(num(3))),\(w),\(h)"] : ["-m"]) + [a[1]])
-  if cmd == "shot" { run("/usr/bin/sips", ["-z", "\(h)", "\(w)", a[1]]) }
+  if region, !display.contains(CGRect(x: Int(num(2)), y: Int(num(3)), width: w, height: h)) {
+    die("the region must lie within the \(Int(display.width))x\(Int(display.height)) screen")
+  }
+  let folder = URL(fileURLWithPath: a[1]).deletingLastPathComponent().path
+  guard FileManager.default.isWritableFile(atPath: folder) else { die("cannot write to \(folder)") }
+  let file = URL(fileURLWithPath: a[1]).path   // absolute, so a leading dash is no option
+  run("/usr/sbin/screencapture", ["-x", "-t", "png"] + (region ? ["-R\(Int(num(2))),\(Int(num(3))),\(w),\(h)"] : ["-m"]) + [file])
+  if cmd == "shot" { run("/usr/bin/sips", ["-z", "\(h)", "\(w)", file]) }
   print("\(a[1]) \(w)x\(h) points" + (region ? ", offset \(Int(num(2))),\(Int(num(3)))" : ""))
 case "windows":
-  for w in windows where (w[kCGWindowLayer as String] as? Int) == 0 {
+  for w in onScreen() where (w[kCGWindowLayer as String] as? Int) == 0 {
     guard let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) else { continue }
     print("\(w[kCGWindowOwnerName as String] ?? "?")\t\(Int(r.minX)) \(Int(r.minY)) \(Int(r.width)) \(Int(r.height))\t\(w[kCGWindowName as String] ?? "")")
   }
 case "click", "dclick", "rclick":
-  let p = point(1), r = cmd == "rclick"; prepareInput(dialogOK: dialogFlag); mouse(.mouseMoved, p)
+  let p = point(1), r = cmd == "rclick"; prepareInput(p); mouse(.mouseMoved, p)
   for n in 1...(cmd == "dclick" ? 2 : 1) {
     mouse(r ? .rightMouseDown : .leftMouseDown, p, r ? .right : .left, Int64(n))
     mouse(r ? .rightMouseUp : .leftMouseUp, p, r ? .right : .left, Int64(n))
@@ -164,26 +191,36 @@ case "drag":
   for i in 1...20 { let t = Double(i) / 20; mouse(.leftMouseDragged, CGPoint(x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t)) }
   usleep(100_000); mouse(.leftMouseUp, q)
 case "scroll":
-  let p = point(1), dy = Int32(num(3)), dx = a.count > 4 ? Int32(num(4)) : 0; prepareInput(); mouse(.mouseMoved, p)
+  let p = point(1), dy = Int32(num(3)), dx = a.count > 4 ? Int32(num(4)) : 0
+  guard abs(dy) <= 500, abs(dx) <= 500 else { die("scroll at most 500 lines at a time") }
+  prepareInput(); mouse(.mouseMoved, p)
   for i in 0..<max(abs(dy), abs(dx)) {
     CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: i < abs(dy) ? -dy.signum() : 0,
             wheel2: i < abs(dx) ? -dx.signum() : 0, wheel3: 0)!.post(tap: .cghidEventTap); usleep(15_000)
   }
 case "type":
   guard a.count == 2 else { die("type takes one quoted argument") }
-  let m = layoutMap(); prepareInput()
-  for c in a[1] {
+  let m = layoutMap()
+  let text = a[1].replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+  if let bad = text.unicodeScalars.first(where: { $0.value < 32 && $0 != "\n" && $0 != "\t" || $0.value == 127 }) {
+    die("text contains control character \(bad.value); use key instead")
+  }
+  prepareInput()
+  for (i, c) in text.enumerated() {
+    if i > 0, i % 10 == 0 { refuseSecurityDialogs() }
     if c == "\n" { press(36, []) } else if c == "\t" { press(48, []) }
     else if let s = m[String(c)] {
       var f: CGEventFlags = []; if s.shift { f.insert(.maskShift) }; if s.option { f.insert(.maskAlternate) }
       press(s.code, f, text: String(c))
     } else { press(0, [], text: String(c)) }
   }
+  touchLock()
 case "key":
   guard a.count == 2 || a.count == 3 else { die(usage) }
   var parts = a[1].lowercased().split(separator: "+", omittingEmptySubsequences: false).map(String.init)
   if a[1].hasSuffix("++") || a[1] == "+" { parts = parts.filter { !$0.isEmpty } + ["+"] }
   var f: CGEventFlags = []; let k = parts.removeLast()
+  if k.isEmpty { die("missing key in \(a[1])") }
   for p in parts { switch p {
     case "cmd", "command": f.insert(.maskCommand)
     case "shift": f.insert(.maskShift)
@@ -201,13 +238,21 @@ case "key":
   if dialogFlag, named[k] == nil { die("--dialog only allows named keys such as return, esc, tab") }
   let count = a.count == 3 ? Int(num(2)) : 1
   guard (1...100).contains(count) else { die("count must be 1 to 100") }
-  prepareInput(dialogOK: dialogFlag); for _ in 0..<count { press(code, f) }
-case "preview", "describe":
+  if dialogFlag, count != 1 { die("--dialog allows one key press") }
+  prepareInput()
+  for i in 0..<count { if i > 0, i % 10 == 0 { refuseSecurityDialogs() }; press(code, f) }
+  touchLock()
+case "preview", "describe", "arm":
   let first = cmd == "preview" ? 2 : 1
   guard a.count == first || a.count == first + 2 else { die(usage) }
   guard CGPreflightScreenCaptureAccess() else { die("no macOS Screen Recording permission for this session") }
+  if cmd == "arm" { try? FileManager.default.removeItem(atPath: armPath) }
   guard let d = securityDialog() else { die("no macOS security dialog is open", 5) }
   let target = a.count > first ? point(first) : nil
+  if cmd == "arm" {   // before the OCR, which can be slow
+    let position = target.map { " \($0.x) \($0.y)" } ?? ""
+    do { try "\(d.id)\(position)".write(toFile: armPath, atomically: true, encoding: .utf8) } catch { die("cannot write \(armPath)") }
+  }
   func capture(_ args: [String]) -> CGImage {
     let tmp = NSTemporaryDirectory() + "mac-screen-\(getpid()).png"
     run("/usr/sbin/screencapture", ["-x", "-t", "png"] + args + [tmp])

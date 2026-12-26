@@ -12,14 +12,17 @@ try:
 except Exception:
     command = raw
 # Only real clicks and key presses, not previews or commands that just mention the flag.
-acts = re.search(r"\b(?:click|dclick|rclick)[\s\\]+[\"']?[\d$]|mac-screen[\"']?\s+key\s|\bkey\s[^\n;|&]*--dialog", command)
+acts = re.search(
+    r"mac-screen[\"']?[\s\\]+[\"']?(?:click|dclick|rclick|key)\b"
+    r"|\b(?:click|dclick|rclick)[\"']?[\s\\]+[\"']?[\d$.{`+]"
+    r"|\bkey\s[^\n;|&]*--dialog", command)
 if "mac-screen" in command and "--dialog" in command and acts:
     clicks = re.findall(r"\b(?:click|dclick|rclick)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)", command)
     keys = re.findall(r"\bkey\s+(\S+)", command)
     try:
         tool = os.path.expanduser("~/.local/bin/mac-screen")
         args = list(clicks[0]) if len(clicks) == 1 and not keys else []
-        p = subprocess.run([tool, "describe", *args], capture_output=True, text=True, timeout=8)
+        p = subprocess.run([tool, "arm", *args], capture_output=True, text=True, timeout=8)
         seen = (p.stdout if p.returncode == 0 else p.stderr).strip()[:1200]
     except Exception as e:
         seen = f"The dialog could not be read ({type(e).__name__})."

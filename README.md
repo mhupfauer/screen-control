@@ -1,26 +1,62 @@
-# screen-control
+# mac-screen
 
-`mac-screen`: a small command that lets any Claude session on this Mac see and control the screen.
-It replaces Claude Code's built-in computer use, which asks for approval per app and per session and
-so can't run unattended. Plain macOS events, no dependencies.
+A small macOS command that lets an AI agent (or a script) see the screen and use the mouse and keyboard.
+One Swift file, no dependencies. Built for [Claude Code](https://code.claude.com) on a Mac nobody sits at,
+where approving every app by hand isn't practical.
 
-    ./install.sh        # builds mac-screen.swift to ~/.local/bin/mac-screen
+> **Warning:** whoever can run this command controls the whole Mac: every app, every logged-in website, every
+> open document. There is no per-app permission. Text on the screen can also try to trick an AI agent into doing
+> something. Use it on a machine and with an agent you trust with that, and read the limits below.
+
+## Install
+
+Needs macOS and the Xcode command line tools (`xcode-select --install`).
+
+    git clone https://github.com/mhupfauer/screen-control.git
+    cd screen-control
+    ./install.sh        # builds to ~/.local/bin, which should be in your PATH
     mac-screen          # prints all commands
 
-Typical loop: `mac-screen shot FILE`, look at the image, `mac-screen click X Y`, take another shot.
-Pixels in a `shot` are the click coordinates; with a region, add the printed offset.
+Then allow **Accessibility** and **Screen Recording** in System Settings > Privacy & Security for the program that
+runs the command, for example Terminal, or the `claude` binary if it runs as a background service.
 
-- **Permissions:** needs Accessibility and Screen Recording for the program that runs it. Sessions under
-  the `claude.remote-control` service have both (granted to `~/.local/opt/claude/claude`).
-- **Lock:** one session at a time, until it exits, is idle for 2 minutes or runs `release` (exit code 3).
-- **Security dialogs:** while a macOS password, privacy, location or Gatekeeper dialog is open, input is
-  refused (exit code 4) unless a click or named key is sent with `--dialog`. Typing text is always refused, so
-  passwords stay with you. This goes by a fixed list of processes: a safety net, not a guarantee.
-- **Confirmation:** `confirm-dialog-hook.py` is a Claude Code PreToolUse hook for Bash that makes Claude Code ask
-  you before any command containing `mac-screen` and `--dialog`. Register it in `~/.claude/settings.json`.
-  Its question quotes the dialog text and the button at the click position (`describe`). Prompts can't show
-  images, so sessions send the marked picture from `preview` in the chat first.
-- **No per-app limits:** it can reach every app. The rules for using it are in `~/.claude/CLAUDE.md`.
-- **Main display only.** Autocorrect in an app can change typed text or swallow the first key after a word.
+## Use
+
+    mac-screen shot /tmp/s.png          # 1 image pixel = 1 screen point, so pixels are click coordinates
+    mac-screen click 640 380
+    mac-screen type "Hello"
+    mac-screen key cmd+s
+    mac-screen release                  # let another session take over
+
+- **One session at a time:** a lock is held until the session exits, is idle for 2 minutes or runs `release`.
+- **Keyboard layout:** characters and shortcuts follow the active layout.
+- **Main display only.** An app's autocorrect can change typed text or swallow the first key after a word.
+
+## macOS security dialogs
+
+While a macOS password, privacy, location or Gatekeeper dialog is open, or the screen is locked, all input is
+refused. A dialog can be answered with a click or a named key and `--dialog`, but only after you confirm it:
+
+1. `mac-screen preview FILE X Y` makes a picture of the dialog with the click position marked, to show you first.
+2. `mac-screen-confirm-hook`, a Claude Code hook, makes Claude Code ask you, quoting the dialog and the button.
+3. Your confirmation is good for one action on that one dialog, at that position.
+
+Register the hook in `~/.claude/settings.json` (use your full home path). Without it, `--dialog` is refused:
+
+    {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
+      {"type": "command", "command": "/Users/YOU/.local/bin/mac-screen-confirm-hook", "timeout": 30}]}]}}
+
+Limits:
+
+- Text can't be typed into these dialogs, so passwords stay with you.
+- Dialogs are recognised by a fixed list of system processes. Tested with a system alert and an administrator
+  password dialog, not yet with real privacy, location or Gatekeeper dialogs.
+- This protects against mistakes, not against an agent that is trying to get around it: anything that can run
+  commands as you could imitate the confirmation, for example from inside a script.
+
+## Tests
+
+`./test-hook.py` checks which commands lead to a question, `./test-tool.py` checks bad input, screenshots and the lock.
+Neither clicks or types.
 
 MIT licensed, see LICENSE.

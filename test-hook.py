@@ -15,6 +15,13 @@ ASK = [
     "F=--dialog; mac-screen click 1 2 $F",
     "F=--dialog; mac-screen key return $F",
     "mac-screen click \\\n 1 2 --dialog",
+    "mac-screen 'click' 1 2 --dialog",
+    '"mac-screen" "key" "esc" --dialog',
+    "mac-screen click {5,6} --dialog",
+    "mac-screen click `echo 1` 2 --dialog",
+    "mac-screen click .5 .5 --dialog",
+    "echo 1 2 --dialog | xargs mac-screen click",
+    "for i in 1; do mac-screen click 1 2 --dialog; done",
 ]
 SILENT = [
     "ls",
@@ -35,5 +42,12 @@ for want, commands in ((True, ASK), (False, SILENT)):
         if got != want:
             bad += 1
             print("WRONG", "asked" if got else "did not ask", repr(c))
+# Broken input must neither crash the hook nor silence it when a dialog click is in there
+for raw, want in (("", False), ("{", False), ("null", False), ('{"tool_input": null}', False),
+                  ('{"tool_input": {"command": 5}}', False), ('broken mac-screen click 1 2 --dialog', True)):
+    p = subprocess.run([HOOK], input=raw, capture_output=True, text=True)
+    if p.returncode != 0 or bool(p.stdout.strip()) != want:
+        bad += 1
+        print("WRONG broken input", repr(raw), p.returncode, p.stderr[-200:])
 print(f"{len(ASK) + len(SILENT)} commands, {bad} wrong")
 sys.exit(bad > 0)
