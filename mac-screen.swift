@@ -12,9 +12,12 @@ mac-screen move X Y | drag X1 Y1 X2 Y2
 mac-screen scroll X Y DY [DX]     lines; positive DY scrolls down
 mac-screen type TEXT              newline = Return, tab = Tab
 mac-screen key COMBO [COUNT]      e.g. return, esc, cmd+s, cmd+shift+z, down 5
+mac-screen click|dclick|rclick|key ... --dialog
+                              answer an open macOS security dialog (key: named keys only, e.g. return, esc)
 mac-screen pos | release          pointer position | give the lock back early
 """
-let a = Array(CommandLine.arguments.dropFirst())
+let dialogFlag = CommandLine.arguments.last == "--dialog"
+let a = Array(CommandLine.arguments.dropFirst().dropLast(dialogFlag ? 1 : 0))
 func die(_ s: String, _ code: Int32 = 2) -> Never {
   FileHandle.standardError.write(("mac-screen: " + s + "\n").data(using: .utf8)!); exit(code)
 }
@@ -59,19 +62,19 @@ func lock(release: Bool = false) {
   if !release { let s = "\(me)"; _ = s.withCString { write(fd, $0, strlen($0)) } }
 }
 
-// MARK: never answer macOS security dialogs
+// MARK: macOS security dialogs: only with an explicit --dialog, and never typing text
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 func refuseSecurityDialogs() {
   let blocked = ["SecurityAgent", "UserNotificationCenter", "coreautha", "CoreServicesUIAgent", "universalAccessAuthWarn", "CoreLocationAgent"]
   for w in windows {
     guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
     let name = (exe(pid) as NSString).lastPathComponent
-    if blocked.contains(name) { die("a macOS system dialog is open (\(name)); a person has to answer it", 4) }
+    if blocked.contains(name) { die("a macOS system dialog is open (\(name)); take a shot, then answer it with click or key and --dialog. Typing text is not possible until it is closed", 4) }
   }
 }
-func prepareInput() {
+func prepareInput(dialogOK: Bool = false) {
   guard CGPreflightPostEventAccess() else { die("no macOS Accessibility permission for this session") }
-  lock(); refuseSecurityDialogs()
+  lock(); if !dialogOK { refuseSecurityDialogs() }
 }
 
 // MARK: mouse
@@ -123,6 +126,7 @@ func run(_ path: String, _ args: [String]) {
 }
 
 let cmd = a.first ?? ""
+if dialogFlag, !["click", "dclick", "rclick", "key"].contains(cmd) { die("--dialog only works with clicks and key") }
 switch cmd {
 case "shot", "zoom":
   guard a.count == 6 || (cmd == "shot" && a.count == 2) else { die(usage) }
@@ -139,7 +143,7 @@ case "windows":
     print("\(w[kCGWindowOwnerName as String] ?? "?")\t\(Int(r.minX)) \(Int(r.minY)) \(Int(r.width)) \(Int(r.height))\t\(w[kCGWindowName as String] ?? "")")
   }
 case "click", "dclick", "rclick":
-  let p = point(1), r = cmd == "rclick"; prepareInput(); mouse(.mouseMoved, p)
+  let p = point(1), r = cmd == "rclick"; prepareInput(dialogOK: dialogFlag); mouse(.mouseMoved, p)
   for n in 1...(cmd == "dclick" ? 2 : 1) {
     mouse(r ? .rightMouseDown : .leftMouseDown, p, r ? .right : .left, Int64(n))
     mouse(r ? .rightMouseUp : .leftMouseUp, p, r ? .right : .left, Int64(n))
@@ -184,9 +188,10 @@ case "key":
   }
   else if let s = layoutMap()[k] { code = s.code; if s.shift { f.insert(.maskShift) }; if s.option { f.insert(.maskAlternate) } }
   else { die("unknown key \(k)") }
+  if dialogFlag, named[k] == nil { die("--dialog only allows named keys such as return, esc, tab") }
   let count = a.count == 3 ? Int(num(2)) : 1
   guard (1...100).contains(count) else { die("count must be 1 to 100") }
-  prepareInput(); for _ in 0..<count { press(code, f) }
+  prepareInput(dialogOK: dialogFlag); for _ in 0..<count { press(code, f) }
 case "pos": let p = CGEvent(source: nil)!.location; print(Int(p.x), Int(p.y))
 case "release": lock(release: true)
 default: die(usage)
