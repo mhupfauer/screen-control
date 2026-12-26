@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory() as t:
     p = run("shot", "edge.png", str(W - 100), str(H - 50), "100", "50"); check("shot at the edge", p.returncode == 0 and size("edge.png") == (100, 50), p.stderr)
     p = run("zoom", "z.png", "10", "10", "100", "50"); check("zoom", p.returncode == 0 and size("z.png") in ((100, 50), (200, 100)), p.stderr)
 
+p = run("check-layouts"); print("    ", p.stdout.strip()); check("keyboard layouts", p.returncode == 0)
+
 # lock
 def lock(text, age=0):
     with open(LOCK, "w") as f: f.write(text)

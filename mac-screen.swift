@@ -118,10 +118,9 @@ func mouse(_ t: CGEventType, _ p: CGPoint, _ b: CGMouseButton = .left, _ n: Int6
 
 // MARK: keyboard, using the active layout (German z/y etc.)
 struct Stroke { let code: CGKeyCode; let shift: Bool; let option: Bool }
-func layoutMap() -> [String: Stroke] {
+func layoutMap(_ source: TISInputSource? = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()) -> [String: Stroke] {
   var m: [String: Stroke] = [:]
-  guard let s = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-        let raw = TISGetInputSourceProperty(s, kTISPropertyUnicodeKeyLayoutData) else { return m }
+  guard let s = source, let raw = TISGetInputSourceProperty(s, kTISPropertyUnicodeKeyLayoutData) else { return m }
   let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
   data.withUnsafeBytes { buf in
     let l = buf.bindMemory(to: UCKeyboardLayout.self).baseAddress!
@@ -136,6 +135,10 @@ func layoutMap() -> [String: Stroke] {
     }
   }
   return m
+}
+// Layouts without Latin letters (Russian, Greek, ...): macOS shortcuts then follow the last used Latin layout
+func shortcutStroke(_ k: String, _ m: [String: Stroke]) -> Stroke? {
+  m[k] ?? layoutMap(TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue())[k]
 }
 func press(_ code: CGKeyCode, _ flags: CGEventFlags, text: String? = nil) {
   for down in [true, false] {
@@ -233,7 +236,7 @@ case "key":
     if n >= 96 { f.insert(.maskSecondaryFn) }              // real arrow, navigation and F keys carry these flags
     if (123...126).contains(n) { f.insert(.maskNumericPad) }
   }
-  else if let s = layoutMap()[k] { code = s.code; if s.shift { f.insert(.maskShift) }; if s.option { f.insert(.maskAlternate) } }
+  else if let s = shortcutStroke(k, layoutMap()) { code = s.code; if s.shift { f.insert(.maskShift) }; if s.option { f.insert(.maskAlternate) } }
   else { die("unknown key \(k)") }
   if dialogFlag, named[k] == nil { die("--dialog only allows named keys such as return, esc, tab") }
   let count = a.count == 3 ? Int(num(2)) : 1
@@ -295,5 +298,17 @@ case "preview", "describe", "arm":
   }
 case "pos": let p = CGEvent(source: nil)!.location; print(Int(p.x), Int(p.y))
 case "release": lock(release: true)
+case "check-layouts":   // for test-tool.py: every installed layout must give working shortcuts; presses nothing
+  let all = TISCreateInputSourceList([kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary, true)?
+    .takeRetainedValue() as? [TISInputSource] ?? []
+  var wrong = 0, native = 0
+  for l in all {
+    let m = layoutMap(l), keys = "abcdefghijklmnopqrstuvwxyz".map(String.init)
+    if keys.allSatisfy({ m[$0] != nil }) { native += 1 }
+    let missing = keys.filter { shortcutStroke($0, m) == nil }
+    if !missing.isEmpty { wrong += 1; print("no shortcut keys", missing.joined(), "in", Unmanaged<CFString>.fromOpaque(TISGetInputSourceProperty(l, kTISPropertyInputSourceID)).takeUnretainedValue()) }
+  }
+  print("\(all.count) layouts, \(native) with all Latin letters, \(wrong) wrong")
+  exit(wrong > 0 || all.isEmpty ? 1 : 0)
 default: die(usage)
 }

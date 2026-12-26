@@ -29,7 +29,8 @@ runs the command, for example Terminal, or the `claude` binary if it runs as a b
     mac-screen release                  # let another session take over
 
 - **One session at a time:** a lock is held until the session exits, is idle for 2 minutes or runs `release`.
-- **Keyboard layout:** characters and shortcuts follow the active layout.
+- **Keyboard layout:** characters and shortcuts follow the active layout; without Latin letters, shortcuts
+  use the last Latin one.
 - **Background windows:** the first click may only bring a window to the front. Take a new `shot` and click again.
 - **Main display only.** An app's autocorrect can change typed text or swallow the first key after a word.
 
@@ -50,8 +51,8 @@ Register the hook in `~/.claude/settings.json` (use your full home path). Withou
 Limits:
 
 - Text can't be typed into these dialogs, so passwords stay with you.
-- Dialogs are recognised by a fixed list of system processes. Tested with a system alert and an administrator
-  password dialog, not yet with real privacy, location or Gatekeeper dialogs.
+- Dialogs are recognised by a fixed list of system processes. Tested on macOS 27 with a system alert and
+  administrator password, contacts, location and Gatekeeper dialogs. The lock screen check is untested.
 - This protects against mistakes, not against an agent that is trying to get around it: anything that can run
   commands as you could imitate the confirmation, for example from inside a script.
 
