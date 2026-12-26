@@ -2,6 +2,7 @@
 // All coordinates are screen points with the origin at the top left.
 import AppKit
 import Carbon.HIToolbox
+import Vision
 
 let usage = """
 mac-screen shot FILE [X Y W H]    screenshot; 1 image pixel = 1 screen point (add X Y for a region)
@@ -14,6 +15,8 @@ mac-screen type TEXT              newline = Return, tab = Tab
 mac-screen key COMBO [COUNT]      e.g. return, esc, cmd+s, cmd+shift+z, down 5
 mac-screen click|dclick|rclick|key ... --dialog
                               answer an open macOS security dialog (key: named keys only, e.g. return, esc)
+mac-screen preview FILE [X Y] picture of the open security dialog, with the click position marked
+mac-screen describe [X Y]     text of the open security dialog and the button at X Y (read by OCR)
 mac-screen pos | release          pointer position | give the lock back early
 """
 let dialogFlag = CommandLine.arguments.last == "--dialog"
@@ -64,12 +67,19 @@ func lock(release: Bool = false) {
 
 // MARK: macOS security dialogs: only with an explicit --dialog, and never typing text
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-func refuseSecurityDialogs() {
-  let blocked = ["SecurityAgent", "UserNotificationCenter", "coreautha", "CoreServicesUIAgent", "universalAccessAuthWarn", "CoreLocationAgent"]
+func securityDialog() -> (name: String, frame: CGRect, id: Int)? {
+  let known = ["SecurityAgent", "UserNotificationCenter", "coreautha", "CoreServicesUIAgent", "universalAccessAuthWarn", "CoreLocationAgent"]
   for w in windows {
-    guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+    guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+          let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) else { continue }
     let name = (exe(pid) as NSString).lastPathComponent
-    if blocked.contains(name) { die("a macOS system dialog is open (\(name)); take a shot, then answer it with click or key and --dialog. Typing text is not possible until it is closed", 4) }
+    if known.contains(name) { return (name, r, w[kCGWindowNumber as String] as? Int ?? 0) }
+  }
+  return nil
+}
+func refuseSecurityDialogs() {
+  if let d = securityDialog() {
+    die("a macOS system dialog is open (\(d.name)); take a shot, then answer it with click or key and --dialog. Typing text is not possible until it is closed", 4)
   }
 }
 func prepareInput(dialogOK: Bool = false) {
@@ -192,6 +202,52 @@ case "key":
   let count = a.count == 3 ? Int(num(2)) : 1
   guard (1...100).contains(count) else { die("count must be 1 to 100") }
   prepareInput(dialogOK: dialogFlag); for _ in 0..<count { press(code, f) }
+case "preview", "describe":
+  let first = cmd == "preview" ? 2 : 1
+  guard a.count == first || a.count == first + 2 else { die(usage) }
+  guard CGPreflightScreenCaptureAccess() else { die("no macOS Screen Recording permission for this session") }
+  guard let d = securityDialog() else { die("no macOS security dialog is open", 5) }
+  let target = a.count > first ? point(first) : nil
+  func capture(_ args: [String]) -> CGImage {
+    let tmp = NSTemporaryDirectory() + "mac-screen-\(getpid()).png"
+    run("/usr/sbin/screencapture", ["-x", "-t", "png"] + args + [tmp])
+    let picture = NSImage(contentsOfFile: tmp); try? FileManager.default.removeItem(atPath: tmp)
+    guard let image = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { die("could not capture the dialog") }
+    return image
+  }
+  if cmd == "preview" {   // the dialog as it looks on screen, with some surroundings
+    let area = d.frame.insetBy(dx: -30, dy: -30).intersection(display).integral
+    let image = capture(["-R\(Int(area.minX)),\(Int(area.minY)),\(Int(area.width)),\(Int(area.height))"])
+    let scale = CGFloat(image.width) / area.width
+    let c = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    if let t = target {
+      let q = CGPoint(x: (t.x - area.minX) * scale, y: CGFloat(image.height) - (t.y - area.minY) * scale)
+      c.setStrokeColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1)); c.setLineWidth(3 * scale)
+      c.strokeEllipse(in: CGRect(x: q.x - 16 * scale, y: q.y - 16 * scale, width: 32 * scale, height: 32 * scale))
+      c.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+      c.fillEllipse(in: CGRect(x: q.x - 2 * scale, y: q.y - 2 * scale, width: 4 * scale, height: 4 * scale))
+    }
+    guard let png = NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:]),
+          (try? png.write(to: URL(fileURLWithPath: a[1]))) != nil else { die("cannot write \(a[1])") }
+  }
+  do {   // the dialog window alone, so nothing behind it is read; preview does this too, since the first OCR is slow
+    let image = capture(["-o", "-l\(d.id)"]), area = d.frame
+    let req = VNRecognizeTextRequest(); req.recognitionLanguages = ["de-DE", "en-US"]; req.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: image).perform([req])
+    let lines: [(String, CGRect)] = (req.results ?? []).compactMap { o in
+      guard let t = o.topCandidates(1).first?.string else { return nil }
+      let b = o.boundingBox
+      let f = CGRect(x: area.minX + b.minX * area.width, y: area.minY + (1 - b.maxY) * area.height, width: b.width * area.width, height: b.height * area.height)
+      return (t, f)
+    }
+    if let t = target {
+      let hit = lines.first { $0.1.insetBy(dx: -6, dy: -6).contains(t) }?.0
+      print("Click on: " + (!d.frame.contains(t) ? "OUTSIDE the dialog" : hit.map { "\"\($0)\"" } ?? "no readable label at this position"))
+    }
+    print("Dialog (\(d.name)): " + lines.map(\.0).joined(separator: " | "))
+  }
 case "pos": let p = CGEvent(source: nil)!.location; print(Int(p.x), Int(p.y))
 case "release": lock(release: true)
 default: die(usage)

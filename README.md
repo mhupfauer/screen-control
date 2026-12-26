@@ -18,6 +18,8 @@ Pixels in a `shot` are the click coordinates; with a region, add the printed off
   passwords stay with you. This goes by a fixed list of processes: a safety net, not a guarantee.
 - **Confirmation:** `confirm-dialog-hook.py` is a Claude Code PreToolUse hook for Bash that makes Claude Code ask
   you before any command containing `mac-screen` and `--dialog`. Register it in `~/.claude/settings.json`.
+  Its question quotes the dialog text and the button at the click position (`describe`). Prompts can't show
+  images, so sessions send the marked picture from `preview` in the chat first.
 - **No per-app limits:** it can reach every app. The rules for using it are in `~/.claude/CLAUDE.md`.
 - **Main display only.** Autocorrect in an app can change typed text or swallow the first key after a word.
 
