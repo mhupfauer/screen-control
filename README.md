@@ -30,6 +30,7 @@ runs the command, for example Terminal, or the `claude` binary if it runs as a b
 
 - **One session at a time:** a lock is held until the session exits, is idle for 2 minutes or runs `release`.
 - **Keyboard layout:** characters and shortcuts follow the active layout.
+- **Background windows:** the first click may only bring a window to the front. Take a new `shot` and click again.
 - **Main display only.** An app's autocorrect can change typed text or swallow the first key after a word.
 
 ## macOS security dialogs
